@@ -1,14 +1,17 @@
 // Offline support: network first so updates arrive, cache as fallback.
-const CACHE = "svu-en-bank-v2";
+const CACHE = "svu-en-bank-v5";
 const SHELL = [
   "./",
   "index.html",
   "guide.html",
+  "grammar.html",
   "assets/app.css",
   "assets/app.js",
+  "assets/grammar-ui.js",
   "assets/icon.svg",
   "data/questions.js",
   "data/vocab.js",
+  "data/grammar.js",
   "manifest.webmanifest",
 ];
 

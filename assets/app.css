@@ -110,6 +110,7 @@ h1.page { font-size: 1.35rem; margin: 4px 4px 14px; }
 .tabbar a {
   display: flex; flex-direction: column; align-items: center; justify-content: center;
   gap: 2px; font-size: .74rem; color: var(--ink-3); font-weight: 600;
+  text-align: center; line-height: 1.2; padding: 0 2px;
 }
 .tabbar a .ti { font-size: 1.2rem; line-height: 1; }
 .tabbar a.on { color: var(--accent); }
@@ -126,7 +127,7 @@ body.focus { padding-bottom: 0; }
 }
 .card + .card { margin-top: 12px; }
 
-/* Hero: countdown + today's goal */
+/* Hero: overall solved progress */
 .hero {
   background: linear-gradient(150deg, var(--accent), color-mix(in srgb, var(--accent) 70%, #000));
   color: #fff; border: 0;
@@ -134,7 +135,7 @@ body.focus { padding-bottom: 0; }
 }
 [data-theme="dark"] .hero { color: var(--accent-ink); }
 .hero-top { display: flex; justify-content: space-between; align-items: flex-start; gap: 12px; }
-.hero .days { font-family: var(--font-en); font-size: 3rem; font-weight: 700; line-height: 1; }
+.hero .hero-num { font-family: var(--font-en); font-size: 3rem; font-weight: 700; line-height: 1; }
 .hero .days-label { opacity: .85; font-size: .9rem; }
 .hero .date { opacity: .85; font-size: .85rem; }
 .ring { width: 84px; height: 84px; flex: none; }

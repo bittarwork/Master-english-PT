@@ -36,12 +36,9 @@
     { id: "h", name: "تمارين نعمت" },
   ].filter((t) => ALL.some((q) => q.g.includes(t.id)));
   const TRACK_ORDER = Object.fromEntries(TRACKS.map((t, i) => [t.id, i]));
-  const EXAM_TRACKS = ["c", "o", "x", "p"];
 
   const STORE_KEY = "svu-en-bank-v1";
-  const SESSION_KEY = "svu-en-session-v1";
-  const INTERVALS = [1, 2, 3, 5, 8, 13];
-  const MASTER_BOX = 3;
+  const OLD_SESSION_KEY = "svu-en-session-v1";
   const LETTERS = ["A", "B", "C", "D", "E", "F"];
 
   /* ---------- Persistent state ---------- */
@@ -52,13 +49,13 @@
       bm: {},
       vk: {},
       vb: {},
-      days: {},
+      pos: {},
+      runs: {},
+      quiz: null,
+      last: "",
       set: {
-        goal: 40,
         shuffle: true,
-        exam: "2026-12-22",
         theme: "",
-        daily: ["c", "o", "x", "p", "s", "w", "q"],
       },
     };
   }
@@ -68,27 +65,26 @@
     try {
       const saved = JSON.parse(localStorage.getItem(STORE_KEY) || "null");
       if (saved) {
-        return { ...base, ...saved, set: { ...base.set, ...(saved.set || {}) } };
+        return {
+          ...base,
+          ...saved,
+          pos: { ...(saved.pos || {}) },
+          runs: { ...(saved.runs || {}) },
+          set: { ...base.set, ...(saved.set || {}) },
+        };
       }
     } catch (e) { /* corrupt storage falls back to defaults */ }
     return base;
   }
 
   let S = load();
-  let session = loadSession();
 
   function save() {
     try { localStorage.setItem(STORE_KEY, JSON.stringify(S)); } catch (e) { toast("التخزين ممتلئ"); }
   }
 
-  function loadSession() {
-    try { return JSON.parse(localStorage.getItem(SESSION_KEY) || "null"); } catch (e) { return null; }
-  }
-
-  function saveSession() {
-    if (session) localStorage.setItem(SESSION_KEY, JSON.stringify(session));
-    else localStorage.removeItem(SESSION_KEY);
-  }
+  // Old timed/daily sessions are no longer used.
+  try { localStorage.removeItem(OLD_SESSION_KEY); } catch (e) {}
 
   /* ---------- Small helpers ---------- */
 
@@ -124,13 +120,6 @@
     return `${y}-${m}-${day}`;
   }
 
-  function dayNum(str) {
-    const [y, m, d] = str.split("-").map(Number);
-    return Math.floor(Date.UTC(y, m - 1, d) / 864e5);
-  }
-
-  const today = () => dayNum(todayStr());
-
   function shuffle(list) {
     const a = list.slice();
     for (let i = a.length - 1; i > 0; i--) {
@@ -145,11 +134,6 @@
     return t ? t.name : id;
   }
 
-  function fmtDate(str) {
-    const [y, m, d] = str.split("-");
-    return `${d}/${m}/${y}`;
-  }
-
   function toast(msg) {
     const el = document.getElementById("toast");
     el.textContent = msg;
@@ -158,36 +142,27 @@
     toast.t = setTimeout(() => el.classList.remove("show"), 1800);
   }
 
-  /* ---------- Spaced repetition ---------- */
-
-  // Leitner boxes: a wrong answer drops to box 0 (tomorrow),
-  // a right answer moves one box up. Known on first sight starts at box 2.
-  function grade(key, ok) {
-    const first = !S.p[key];
-    const r = S.p[key] || { b: 0, c: 0, w: 0 };
-    if (ok) {
-      r.b = first ? 2 : Math.min(INTERVALS.length - 1, r.b + 1);
-      r.c += 1;
-      r.x = 0;
-    } else {
-      r.b = 0;
-      r.w += 1;
-      r.x = 1;
-    }
-    r.d = today() + INTERVALS[r.b];
-    S.p[key] = r;
-    const day = todayStr();
-    const log = S.days[day] || { n: 0, c: 0 };
-    log.n += 1;
-    if (ok) log.c += 1;
-    S.days[day] = log;
-    save();
-  }
+  /* ---------- Question progress ---------- */
 
   const rec = (q) => S.p[q.k];
-  const isMastered = (q) => (rec(q)?.b ?? -1) >= MASTER_BOX;
+  const isAnswered = (q) => !!rec(q);
+  const isMastered = (q) => rec(q) && rec(q).x !== 1;
   const isMistake = (q) => rec(q)?.x === 1;
-  const isDue = (q) => rec(q) && rec(q).d <= today();
+
+  // Stores the latest answer for a question and keeps running totals.
+  function grade(key, ok, pick) {
+    const r = S.p[key] || { c: 0, w: 0 };
+    const samePick = r.pick === pick;
+    if (!samePick) {
+      if (ok) r.c += 1;
+      else r.w += 1;
+    }
+    r.pick = pick;
+    r.ok = ok ? 1 : 0;
+    r.x = ok ? 0 : 1;
+    S.p[key] = r;
+    save();
+  }
 
   function inTracks(q, tracks) {
     return q.g.some((g) => tracks.includes(g));
@@ -200,101 +175,94 @@
       || Math.min(...a.g.map((g) => TRACK_ORDER[g] ?? 9)) - Math.min(...b.g.map((g) => TRACK_ORDER[g] ?? 9));
   }
 
-  function smartPick(pool, count) {
-    const due = pool.filter(isDue).sort((a, b) => rec(a).b - rec(b).b || rec(a).d - rec(b).d);
-    const fresh = pool.filter((q) => !rec(q)).sort(freshOrder);
-    let dueTake = Math.min(due.length, Math.ceil(count * 0.6));
-    const freshTake = Math.min(fresh.length, count - dueTake);
-    dueTake = Math.min(due.length, count - freshTake);
-    let picked = due.slice(0, dueTake).concat(fresh.slice(0, freshTake));
-    if (picked.length < count) {
-      // Nothing due or new left: review the weakest seen questions.
-      const rest = pool.filter((q) => !picked.includes(q)).sort((a, b) => (rec(a)?.b ?? 0) - (rec(b)?.b ?? 0));
-      picked = picked.concat(rest.slice(0, count - picked.length));
+  function smartOrder(list) {
+    const fresh = list.filter((q) => !rec(q)).sort(freshOrder);
+    const bad = list.filter(isMistake);
+    const rest = list.filter((q) => rec(q) && !isMistake(q));
+    return fresh.concat(bad, rest);
+  }
+
+  function optionOrder(q) {
+    if (S.quiz && S.quiz.ord && S.quiz.ord[q.k]) return S.quiz.ord[q.k];
+    const idx = q.o.map((_, i) => i);
+    return S.set.shuffle ? shuffle(idx) : idx;
+  }
+
+  /* ---------- Quizzes ---------- */
+
+  function quizQuestions(id) {
+    if (id.startsWith("track:")) {
+      const track = id.slice(6);
+      return KEYED.filter((q) => q.g.includes(track));
     }
-    return shuffle(picked);
-  }
-
-  function dailyPool() {
-    return KEYED.filter((q) => inTracks(q, S.set.daily));
-  }
-
-  function todayDone() {
-    return S.days[todayStr()]?.n || 0;
-  }
-
-  function streak() {
-    let n = 0;
-    let d = new Date();
-    if (!S.days[todayStr(d)]) d.setDate(d.getDate() - 1);
-    while (S.days[todayStr(d)]) {
-      n += 1;
-      d.setDate(d.getDate() - 1);
+    if (id === "mistakes") return KEYED.filter(isMistake);
+    if (id === "repeated") return KEYED.filter((q) => q.r);
+    if (id === "marks") return KEYED.filter((q) => S.bm[q.k]);
+    if (id.startsWith("practice:")) {
+      const saved = S.runs[id];
+      if (saved && saved.length) return saved.map((k) => BY_KEY.get(k)).filter((q) => q && q.ai >= 0);
+      return practicePool();
     }
-    return n;
+    return [];
   }
 
-  /* ---------- Sessions ---------- */
+  function resumeIndex(id, keys) {
+    if (keys.length && keys.every((k) => S.p[k])) return 0;
+    const saved = S.pos[id];
+    if (saved && saved.k) {
+      const at = keys.indexOf(saved.k);
+      if (at >= 0) return at;
+    }
+    const firstOpen = keys.findIndex((k) => !S.p[k]);
+    return firstOpen >= 0 ? firstOpen : 0;
+  }
 
-  function startSession(kind, questions, title, extra = {}) {
+  function openQuiz(id, questions, title) {
     if (!questions.length) {
       toast("لا توجد أسئلة هنا");
       return;
     }
+    const keys = questions.map((q) => q.k);
+    const i = resumeIndex(id, keys);
     const ord = {};
-    questions.forEach((q) => {
-      const idx = q.o.map((_, i) => i);
-      ord[q.k] = S.set.shuffle ? shuffle(idx) : idx;
+    keys.forEach((k) => {
+      const q = BY_KEY.get(k);
+      const idx = q.o.map((_, n) => n);
+      const prev = S.quiz && S.quiz.id === id && S.quiz.ord && S.quiz.ord[k];
+      ord[k] = prev || (S.set.shuffle ? shuffle(idx) : idx);
     });
-    session = {
-      kind,
-      title,
-      queue: questions.map((q) => q.k),
-      ord,
-      i: 0,
-      picks: {},
-      first: {},
-      again: [],
-      start: Date.now(),
-      ...extra,
-    };
-    saveSession();
+    S.quiz = { id, title, keys, i, ord, done: false };
+    S.last = id;
+    S.runs[id] = keys;
+    S.pos[id] = { k: keys[i] };
+    save();
     go("#/play");
   }
 
-  function startDaily() {
-    const left = Math.max(10, S.set.goal - todayDone());
-    startSession("practice", smartPick(dailyPool(), left), "حصة اليوم");
+  function rememberPos() {
+    if (!S.quiz) return;
+    const key = S.quiz.keys[S.quiz.i];
+    if (key) S.pos[S.quiz.id] = { k: key };
+    save();
   }
 
-  function startExam() {
-    const pool = KEYED.filter((q) => inTracks(q, EXAM_TRACKS));
-    const vocab = shuffle(pool.filter((q) => q.t === "v")).slice(0, 25);
-    const gram = shuffle(pool.filter((q) => q.t === "g")).slice(0, 50 - vocab.length);
-    startSession("exam", shuffle(vocab.concat(gram)), "امتحان تجريبي", { limit: 60 * 60 * 1000 });
-  }
-
-  function endSession() {
-    if (session && session.kind === "exam" && !session.done) {
-      // Exam answers are graded together at the end. Skipped questions
-      // count as wrong in the score but do not touch long-term progress.
-      session.queue.forEach((k) => {
-        const q = BY_KEY.get(k);
-        const pick = session.picks[k];
-        const ok = pick === q.ai;
-        session.first[k] = ok;
-        if (pick !== undefined && pick !== null) grade(k, ok);
-      });
-    }
-    session.done = true;
-    saveSession();
+  function finishQuiz() {
+    if (!S.quiz) { go("#/"); return; }
+    S.quiz.done = true;
+    rememberPos();
     go("#/result");
+  }
+
+  function leaveQuiz(toHome) {
+    rememberPos();
+    S.quiz = null;
+    save();
+    if (toHome) go("#/");
   }
 
   /* ---------- Router ---------- */
 
   const view = document.getElementById("view");
-  let timerId = null;
   let cleanup = null;
 
   function go(hash) {
@@ -303,7 +271,6 @@
   }
 
   function render() {
-    clearInterval(timerId);
     if (cleanup) { cleanup(); cleanup = null; }
     const [path, query] = (location.hash.slice(1) || "/").split("?");
     const params = new URLSearchParams(query || "");
@@ -321,7 +288,7 @@
     document.body.classList.toggle("focus", path === "/play" || path === "/cards");
     document.querySelectorAll(".tabbar a").forEach((a) => {
       const tab = a.dataset.tab;
-      a.classList.toggle("on", path === "/" + (tab === "home" ? "" : tab) || (tab === "practice" && path === "/result"));
+      a.classList.toggle("on", path === "/" + (tab === "home" ? "" : tab) || (tab === "practice" && (path === "/result" || path === "/play")));
     });
     view.innerHTML = "";
     view.classList.remove("enter");
@@ -346,55 +313,59 @@
 
   function trackStats(id) {
     const qs = KEYED.filter((q) => q.g.includes(id));
-    const seen = qs.filter((q) => rec(q)).length;
+    const seen = qs.filter(isAnswered).length;
     const mastered = qs.filter(isMastered).length;
     return { total: qs.length, seen, mastered, all: ALL.filter((q) => q.g.includes(id)).length };
   }
 
+  function trackAction(st) {
+    if (!st.seen) return "حل";
+    if (st.seen < st.total) return "كمّل";
+    return "راجع";
+  }
+
   function viewHome() {
-    const days = dayNum(S.set.exam) - today();
-    const done = todayDone();
-    const goal = S.set.goal;
-    const pool = dailyPool();
-    const due = pool.filter(isDue).length;
-    const fresh = pool.filter((q) => !rec(q)).length;
+    const seen = KEYED.filter(isAnswered).length;
+    const total = KEYED.length;
     const mistakes = KEYED.filter(isMistake).length;
     const repeated = KEYED.filter((q) => q.r && !isMastered(q)).length;
     const marks = Object.keys(S.bm).length;
-    const resume = session && !session.done;
-
-    let daysText = "يوم على الامتحان";
-    if (days === 0) daysText = "الامتحان اليوم";
-    else if (days < 0) daysText = "مضى الامتحان";
+    const resumeQuiz = S.quiz && !S.quiz.done;
+    const lastId = S.last || "track:c";
+    const lastList = quizQuestions(lastId);
+    const lastLeft = lastList.filter((q) => !rec(q)).length;
+    const ctaLabel = resumeQuiz ? "كمّل الحل" : lastLeft && S.last ? "كمّل من وين وقفت" : "ابدأ أسئلة الدورات";
 
     view.innerHTML = `
       <section class="card hero">
         <div class="hero-top">
           <div>
-            <div class="days">${Math.max(0, days)}</div>
-            <div class="days-label">${daysText}</div>
-            <div class="date en">${fmtDate(S.set.exam)}</div>
+            <div class="hero-num en">${seen}</div>
+            <div class="days-label">سؤال محلول</div>
+            <div class="date en">${seen} / ${total}</div>
           </div>
-          ${ring(done, goal)}
+          ${ring(seen, total)}
         </div>
-        <button class="cta" id="cta" type="button">${resume ? "كمّل الجلسة" : done >= goal ? "زيادة على اليوم" : "ابدأ حصة اليوم"}</button>
+        <button class="cta" id="cta" type="button">${ctaLabel}</button>
         <div class="sub">
-          <span>اليوم <b class="en">${done}/${goal}</b></span>
-          <span>للمراجعة <b class="en">${due}</b></span>
-          <span>جديد <b class="en">${fresh}</b></span>
+          <span>متقن <b class="en">${KEYED.filter(isMastered).length}</b></span>
+          <span>غلطاتي <b class="en">${mistakes}</b></span>
+          <span>باقي <b class="en">${total - seen}</b></span>
         </div>
       </section>
 
+      <a class="card" href="grammar.html" style="display:block;margin-top:12px">
+        <div class="track-name">مراجعة القواعد للامتحان</div>
+        <div class="track-meta">كل قاعدة من ملف الطوارئ: شرح، فخ، وأسئلة</div>
+      </a>
+
       <div class="section-title">مسارات سريعة</div>
-      <div class="grid2 wide">
+      <div class="grid2">
         <button class="tile bad" type="button" id="tMist" ${mistakes ? "" : "disabled"}>
           <span class="tile-icon">✕</span><span class="tile-name">غلطاتي</span><span class="tile-count">${mistakes}</span>
         </button>
         <button class="tile star" type="button" id="tRep" ${repeated ? "" : "disabled"}>
           <span class="tile-icon">↻</span><span class="tile-name">المكررة</span><span class="tile-count">${repeated}</span>
-        </button>
-        <button class="tile" type="button" id="tExam">
-          <span class="tile-icon">⏱</span><span class="tile-name">امتحان تجريبي</span><span class="tile-count">50 · 60′</span>
         </button>
         <button class="tile star" type="button" id="tMark" ${marks ? "" : "disabled"}>
           <span class="tile-icon">★</span><span class="tile-name">المحفوظة</span><span class="tile-count">${marks}</span>
@@ -410,64 +381,86 @@
           return `<div class="track">
             <div class="track-main">
               <div class="track-name">${t.name}</div>
-              <div class="track-meta"><span class="en">${st.mastered} / ${st.total}</span></div>
+              <div class="track-meta"><span class="en">${st.seen} / ${st.total}</span></div>
               <div class="bar"><i class="m" style="width:${m}%"></i><i class="s" style="width:${s}%"></i></div>
             </div>
-            <button class="track-go" type="button" data-track="${t.id}">تدرّب</button>
+            <button class="track-go" type="button" data-track="${t.id}">${trackAction(st)}</button>
           </div>`;
         }).join("")}
       </section>`;
 
-    view.querySelector("#cta").onclick = () => (resume ? go("#/play") : startDaily());
-    view.querySelector("#tMist").onclick = () => startSession("practice", shuffle(KEYED.filter(isMistake)).slice(0, 40), "غلطاتي");
-    view.querySelector("#tRep").onclick = () => startSession("practice", smartPick(KEYED.filter((q) => q.r), 30), "المكررة");
-    view.querySelector("#tExam").onclick = startExam;
-    view.querySelector("#tMark").onclick = () => startSession("practice", shuffle(KEYED.filter((q) => S.bm[q.k])), "المحفوظة");
+    view.querySelector("#cta").onclick = () => {
+      if (resumeQuiz) { go("#/play"); return; }
+      if (S.last && lastList.length) {
+        openQuiz(S.last, lastList, S.quiz?.title || quizTitle(S.last));
+        return;
+      }
+      openQuiz("track:c", quizQuestions("track:c"), trackName("c"));
+    };
+    view.querySelector("#tMist").onclick = () => openQuiz("mistakes", quizQuestions("mistakes"), "غلطاتي");
+    view.querySelector("#tRep").onclick = () => openQuiz("repeated", quizQuestions("repeated"), "المكررة");
+    view.querySelector("#tMark").onclick = () => openQuiz("marks", quizQuestions("marks"), "المحفوظة");
     view.querySelectorAll("[data-track]").forEach((b) => {
       b.onclick = () => {
         const id = b.dataset.track;
-        startSession("practice", smartPick(KEYED.filter((q) => q.g.includes(id)), 20), trackName(id));
+        openQuiz("track:" + id, quizQuestions("track:" + id), trackName(id));
       };
     });
   }
 
+  function quizTitle(id) {
+    if (id.startsWith("track:")) return trackName(id.slice(6));
+    if (id === "mistakes") return "غلطاتي";
+    if (id === "repeated") return "المكررة";
+    if (id === "marks") return "المحفوظة";
+    if (id.startsWith("practice:")) return "تدريب";
+    return "كويز";
+  }
+
   /* ---------- Practice setup ---------- */
 
-  const setup = { tracks: ["c"], type: "v", order: "smart", count: 20, only: "" };
+  const setup = { tracks: ["c"], type: "a", order: "seq", only: "" };
 
-  function viewPractice() {
-    const pool = () => KEYED.filter((q) =>
+  function practicePool() {
+    let list = KEYED.filter((q) =>
       inTracks(q, setup.tracks)
       && (setup.type === "a" || q.t === setup.type)
       && (setup.only !== "r" || q.r)
       && (setup.only !== "x" || isMistake(q))
       && (setup.only !== "b" || S.bm[q.k])
       && (setup.only !== "n" || !rec(q)));
+    if (setup.order === "smart") list = smartOrder(list);
+    else if (setup.order === "random") list = shuffle(list);
+    return list;
+  }
 
+  function practiceId() {
+    return `practice:${setup.tracks.slice().sort().join("")}:${setup.type}:${setup.only}:${setup.order}`;
+  }
+
+  function viewPractice() {
     const chips = (name, items, multi) => `<div class="chips">${items.map(([v, label]) => {
       const on = multi ? setup[name].includes(v) : setup[name] === v;
       return `<button type="button" class="chip ${on ? "on" : ""}" data-f="${name}" data-v="${v}">${label}</button>`;
     }).join("")}</div>`;
 
     function draw() {
-      const n = pool().length;
+      const n = practicePool().length;
       view.innerHTML = `
         <h1 class="page">تدرّب</h1>
         <section class="card">
           <div class="field"><label>المصدر</label>${chips("tracks", TRACKS.map((t) => [t.id, t.name]), true)}</div>
-          <div class="field"><label>النوع</label>${chips("type", [["v", "مفردات"], ["g", "قواعد"], ["a", "الكل"]])}</div>
+          <div class="field"><label>النوع</label>${chips("type", [["a", "الكل"], ["v", "مفردات"], ["g", "قواعد"]])}</div>
           <div class="field"><label>فقط</label>${chips("only", [["", "الكل"], ["n", "الجديدة"], ["r", "المكررة"], ["x", "غلطاتي"], ["b", "المحفوظة"]])}</div>
-          <div class="field"><label>الترتيب</label>${chips("order", [["smart", "ذكي"], ["random", "عشوائي"], ["seq", "بالتسلسل"]])}</div>
-          <div class="field" style="margin-bottom:0"><label>العدد</label>${chips("count", [[10, "10"], [20, "20"], [40, "40"], [100, "100"], [0, "الكل"]])}</div>
+          <div class="field" style="margin-bottom:0"><label>الترتيب</label>${chips("order", [["seq", "بالتسلسل"], ["smart", "ذكي"], ["random", "عشوائي"]])}</div>
         </section>
         <div style="margin-top:14px">
-          <button class="btn primary block lg" id="go" type="button" ${n ? "" : "disabled"}>ابدأ · <span class="en">${setup.count ? Math.min(setup.count, n) : n}</span> سؤال</button>
+          <button class="btn primary block lg" id="go" type="button" ${n ? "" : "disabled"}>ابدأ · <span class="en">${n}</span> سؤال</button>
         </div>`;
       view.querySelectorAll("[data-f]").forEach((b) => {
         b.onclick = () => {
           const f = b.dataset.f;
-          let v = b.dataset.v;
-          if (f === "count") v = Number(v);
+          const v = b.dataset.v;
           if (f === "tracks") {
             const set = new Set(setup.tracks);
             set.has(v) ? set.delete(v) : set.add(v);
@@ -479,13 +472,7 @@
         };
       });
       view.querySelector("#go").onclick = () => {
-        const list = pool();
-        const count = setup.count || list.length;
-        let picked;
-        if (setup.order === "smart") picked = smartPick(list, count);
-        else if (setup.order === "random") picked = shuffle(list).slice(0, count);
-        else picked = list.slice(0, count);
-        startSession("practice", picked, "تدريب");
+        openQuiz(practiceId(), practicePool(), "تدريب");
       };
     }
     draw();
@@ -494,22 +481,25 @@
   /* ---------- Player ---------- */
 
   function viewPlay() {
-    if (!session || session.done) { go("#/"); return; }
-    const exam = session.kind === "exam";
-    const key = session.queue[session.i];
+    if (!S.quiz || S.quiz.done) { go("#/"); return; }
+    const key = S.quiz.keys[S.quiz.i];
     const q = BY_KEY.get(key);
-    if (!q) { session.i += 1; saveSession(); return session.i >= session.queue.length ? endSession() : render(); }
+    if (!q) {
+      S.quiz.i += 1;
+      save();
+      return S.quiz.i >= S.quiz.keys.length ? finishQuiz() : render();
+    }
 
-    const order = session.ord[key];
-    const isAgain = !exam && session.again.includes(session.i);
-    const picked = exam ? session.picks[key] : (isAgain ? session.retry : session.picks[key]);
-    const answered = !exam && picked !== undefined && picked !== null;
-    const total = session.queue.length;
-    const pct = ((session.i + (answered ? 1 : 0)) / total) * 100;
+    const order = optionOrder(q);
+    const saved = S.p[key];
+    const picked = saved && saved.pick !== undefined && saved.pick !== null ? saved.pick : null;
+    const answered = !!saved;
+    const total = S.quiz.keys.length;
+    const doneCount = S.quiz.keys.filter((k) => S.p[k]).length;
+    const pct = (doneCount / total) * 100;
 
     const opts = order.map((orig, pos) => {
       let cls = "opt";
-      if (exam && picked === orig) cls += " picked";
       if (answered) {
         if (orig === q.ai) cls += " good";
         else if (orig === picked) cls += " bad";
@@ -521,7 +511,8 @@
 
     let verdict = "";
     if (answered) {
-      verdict = picked === q.ai
+      const ok = picked !== null ? picked === q.ai : saved.x !== 1;
+      verdict = ok
         ? `<div class="verdict good">✓ صح</div>`
         : `<div class="verdict bad">✕ الصح: <span class="en">${esc(q.o[q.ai])}</span></div>`;
     }
@@ -529,81 +520,61 @@
     const tags = [
       `<span class="tag">${q.t === "v" ? "مفردات" : "قواعد"}</span>`,
       q.r ? `<span class="tag rep">مكرر</span>` : "",
-      isAgain ? `<span class="tag again">إعادة</span>` : "",
+      isMistake(q) ? `<span class="tag again">غلطت فيه</span>` : "",
     ].join("");
 
-    const last = session.i >= total - 1;
-    const nextLabel = exam ? (last ? "إنهاء" : "التالي") : (last && answered ? "النتيجة" : "التالي");
+    const last = S.quiz.i >= total - 1;
+    const nextLabel = last && answered ? "النتيجة" : "التالي";
 
     view.innerHTML = `
       <div class="player-head">
         <button class="close" id="close" type="button" aria-label="إغلاق">✕</button>
         <div class="progress"><i style="width:${pct}%"></i></div>
-        ${exam ? `<span class="timer" id="timer"></span>` : `<span class="player-count">${session.i + 1}/${total}</span>`}
+        <span class="player-count">${S.quiz.i + 1}/${total}</span>
       </div>
-      <div class="q-tags">${tags}${exam ? `<span class="tag en">${session.i + 1}/${total}</span>` : ""}</div>
+      <div class="q-tags">${tags}</div>
       <div class="stem ${q.rtl ? "rtl" : ""}" dir="${q.rtl ? "rtl" : "ltr"}">${stemHtml(q.s)}</div>
       <div class="opts" id="opts">${opts}</div>
       ${verdict}
       ${answered && q.ar ? `<div class="ar-line">${esc(q.ar)}</div>` : ""}
       <div class="player-foot">
-        ${exam ? `<button class="mini-btn" id="prev" type="button" ${session.i ? "" : "disabled"} aria-label="السابق">→</button>` : ""}
+        <button class="mini-btn" id="prev" type="button" ${S.quiz.i ? "" : "disabled"} aria-label="السابق">→</button>
         <button class="mini-btn ${S.bm[key] ? "on" : ""}" id="mark" type="button" aria-label="حفظ">★</button>
-        <button class="btn primary lg" id="next" type="button" ${!exam && !answered ? "disabled" : ""}>${nextLabel}</button>
+        <button class="btn primary lg" id="next" type="button" ${!answered ? "disabled" : ""}>${nextLabel}</button>
       </div>`;
 
     const choose = (orig) => {
-      if (exam) {
-        session.picks[key] = orig;
-        saveSession();
-        render();
-        return;
-      }
       if (answered) return;
       const ok = orig === q.ai;
-      if (isAgain) {
-        session.retry = orig;
-      } else {
-        session.picks[key] = orig;
-        session.first[key] = ok;
-        grade(key, ok);
-        if (!ok) {
-          // Ask the same question again a few cards later in this session.
-          const at = Math.min(session.queue.length, session.i + 4);
-          session.queue.splice(at, 0, key);
-          session.again = session.again.map((x) => (x >= at ? x + 1 : x));
-          session.again.push(at);
-        }
-      }
-      saveSession();
+      grade(key, ok, orig);
       render();
       if (!ok) document.getElementById("opts")?.classList.add("shake");
       if (navigator.vibrate && !ok) navigator.vibrate(40);
     };
 
     const next = () => {
-      if (!exam && !answered) return;
-      session.retry = null;
-      if (session.i >= session.queue.length - 1) { endSession(); return; }
-      session.i += 1;
-      saveSession();
+      if (!S.p[key]) return;
+      if (S.quiz.i >= S.quiz.keys.length - 1) { finishQuiz(); return; }
+      S.quiz.i += 1;
+      rememberPos();
       render();
     };
 
     view.querySelectorAll(".opt").forEach((b) => { b.onclick = () => choose(Number(b.dataset.o)); });
     view.querySelector("#next").onclick = next;
-    view.querySelector("#close").onclick = () => {
-      if (exam && !confirm("إنهاء الامتحان الآن؟")) return;
-      if (exam) endSession(); else { go("#/"); }
-    };
+    view.querySelector("#close").onclick = () => leaveQuiz(true);
     view.querySelector("#mark").onclick = (e) => {
       if (S.bm[key]) delete S.bm[key]; else S.bm[key] = 1;
       save();
       e.currentTarget.classList.toggle("on", !!S.bm[key]);
       toast(S.bm[key] ? "انحفظ" : "انشال من المحفوظة");
     };
-    const prev = view.querySelector("#prev");
-    if (prev) prev.onclick = () => { session.i -= 1; saveSession(); render(); };
+    view.querySelector("#prev").onclick = () => {
+      if (!S.quiz.i) return;
+      S.quiz.i -= 1;
+      rememberPos();
+      render();
+    };
 
     // Keyboard: 1-6 or A-F pick, Enter or Space moves on.
     const onKey = (e) => {
@@ -617,37 +588,23 @@
     };
     document.addEventListener("keydown", onKey);
     cleanup = () => document.removeEventListener("keydown", onKey);
-
-    if (exam) {
-      const el = view.querySelector("#timer");
-      const tick = () => {
-        const left = session.limit - (Date.now() - session.start);
-        if (left <= 0) { clearInterval(timerId); endSession(); return; }
-        const m = Math.floor(left / 60000);
-        const s = Math.floor((left % 60000) / 1000);
-        el.textContent = `${m}:${String(s).padStart(2, "0")}`;
-        el.classList.toggle("low", left < 5 * 60000);
-      };
-      tick();
-      timerId = setInterval(tick, 1000);
-    }
   }
 
   /* ---------- Results ---------- */
 
   function viewResult() {
-    if (!session || !session.done) { go("#/"); return; }
-    const keys = [...new Set(session.queue)];
-    const done = keys.filter((k) => k in session.first);
-    const right = done.filter((k) => session.first[k]).length;
-    const wrong = done.filter((k) => !session.first[k]);
+    if (!S.quiz || !S.quiz.done) { go("#/"); return; }
+    const keys = S.quiz.keys.filter((k) => BY_KEY.get(k));
+    const done = keys.filter((k) => S.p[k]);
+    const right = done.filter((k) => S.p[k].x !== 1).length;
+    const wrong = done.filter((k) => S.p[k].x === 1);
     const pct = done.length ? Math.round((right / done.length) * 100) : 0;
 
     view.innerHTML = `
       <section class="card result-head">
-        <div class="tag" style="display:inline-block;margin-bottom:12px">${esc(session.title)}</div>
+        <div class="tag" style="display:inline-block;margin-bottom:12px">${esc(S.quiz.title)}</div>
         <div class="score-big">${pct}%</div>
-        <div class="score-sub"><span class="en">${right} / ${session.kind === "exam" ? keys.length : done.length}</span></div>
+        <div class="score-sub"><span class="en">${right} / ${done.length}</span></div>
       </section>
       <div class="btn-row" style="margin-top:12px">
         <button class="btn primary" id="again" type="button" ${wrong.length ? "" : "disabled"}>أعد الغلط · <span class="en">${wrong.length}</span></button>
@@ -656,7 +613,7 @@
       ${wrong.length ? `<div class="section-title">الغلط</div>
       <section class="card">${wrong.map((k) => {
         const q = BY_KEY.get(k);
-        const p = session.picks[k];
+        const p = S.p[k]?.pick;
         return `<div class="review-item">
           <div class="review-stem ${q.rtl ? "rtl" : ""}">${stemHtml(q.s)}</div>
           <div class="review-ans">
@@ -666,8 +623,11 @@
         </div>`;
       }).join("")}</section>` : ""}`;
 
-    view.querySelector("#home").onclick = () => { session = null; saveSession(); go("#/"); };
-    view.querySelector("#again").onclick = () => startSession("practice", shuffle(wrong.map((k) => BY_KEY.get(k))), "إعادة الغلط");
+    view.querySelector("#home").onclick = () => leaveQuiz(true);
+    view.querySelector("#again").onclick = () => {
+      const list = wrong.map((k) => BY_KEY.get(k)).filter(Boolean);
+      openQuiz("mistakes", list.length ? list : quizQuestions("mistakes"), "إعادة الغلط");
+    };
   }
 
   /* ---------- Browse ---------- */
@@ -676,6 +636,7 @@
 
   function viewBrowse() {
     view.innerHTML = `
+      <h1 class="page">كامل الأسئلة</h1>
       <div class="browse-bar">
         <input class="search" id="bq" type="search" placeholder="ابحث بكلمة من السؤال أو الخيارات" value="${esc(browse.q)}" dir="auto">
         <div class="chips scroll" id="bt">${[["", "كل المصادر"], ...TRACKS.map((t) => [t.id, t.name])].map(([v, n]) =>
@@ -1028,39 +989,35 @@
     seen.forEach((q) => { c += rec(q).c; w += rec(q).w; });
     const acc = c + w ? Math.round((c / (c + w)) * 100) : 0;
 
-    const week = [];
-    for (let i = 6; i >= 0; i--) {
-      const d = new Date();
-      d.setDate(d.getDate() - i);
-      const key = todayStr(d);
-      week.push({ key, n: S.days[key]?.n || 0, label: `${d.getDate()}/${d.getMonth() + 1}` });
-    }
-    const max = Math.max(1, ...week.map((x) => x.n));
-
     view.innerHTML = `
       <h1 class="page">تقدّمي</h1>
       <div class="stat-grid">
-        <div class="stat-box"><b>${streak()}</b><span>أيام متتالية</span></div>
         <div class="stat-box"><b>${acc}%</b><span>الدقة</span></div>
-        <div class="stat-box"><b>${todayDone()}</b><span>اليوم</span></div>
         <div class="stat-box"><b>${mastered}</b><span>متقن</span></div>
         <div class="stat-box"><b>${seen.length}</b><span>مرّ عليّ</span></div>
         <div class="stat-box"><b>${KEYED.filter(isMistake).length}</b><span>غلطاتي</span></div>
+        <div class="stat-box"><b>${KEYED.length - seen.length}</b><span>باقي</span></div>
+        <div class="stat-box"><b>${Object.keys(S.bm).length}</b><span>محفوظة</span></div>
       </div>
 
-      <div class="section-title">آخر 7 أيام</div>
-      <section class="card">
-        <div class="week">${week.map((d) => `<div class="col">
-          <span class="n">${d.n || ""}</span>
-          <div class="b ${d.n ? "" : "zero"}" style="height:${(d.n / max) * 100}%"></div>
-          <span class="d">${d.label}</span></div>`).join("")}</div>
+      <div class="section-title">المصادر</div>
+      <section class="card" style="padding: 4px 14px">
+        ${TRACKS.map((t) => {
+          const st = trackStats(t.id);
+          const m = (st.mastered / Math.max(1, st.total)) * 100;
+          const s = ((st.seen - st.mastered) / Math.max(1, st.total)) * 100;
+          return `<div class="track">
+            <div class="track-main">
+              <div class="track-name">${t.name}</div>
+              <div class="track-meta"><span class="en">${st.seen} / ${st.total}</span></div>
+              <div class="bar"><i class="m" style="width:${m}%"></i><i class="s" style="width:${s}%"></i></div>
+            </div>
+          </div>`;
+        }).join("")}
       </section>
 
       <div class="section-title">الإعدادات</div>
       <section class="card" style="padding:4px 16px">
-        <div class="settings-row"><span>هدف اليوم</span>
-          <select id="sGoal">${[20, 40, 60, 80, 100, 150].map((n) => `<option value="${n}" ${S.set.goal === n ? "selected" : ""}>${n}</option>`).join("")}</select></div>
-        <div class="settings-row"><span>تاريخ الامتحان</span><input type="date" id="sExam" value="${S.set.exam}"></div>
         <div class="settings-row"><span>خلط ترتيب الخيارات</span><label class="switch"><input type="checkbox" id="sShuf" ${S.set.shuffle ? "checked" : ""}></label></div>
         <div class="settings-row"><span>المظهر</span>
           <select id="sTheme">
@@ -1068,10 +1025,6 @@
             <option value="light" ${S.set.theme === "light" ? "selected" : ""}>فاتح</option>
             <option value="dark" ${S.set.theme === "dark" ? "selected" : ""}>داكن</option>
           </select></div>
-        <div style="padding:14px 0;border-bottom:1px solid var(--line)">
-          <div style="margin-bottom:10px">مصادر حصة اليوم</div>
-          <div class="chips">${TRACKS.map((t) => `<button type="button" class="chip ${S.set.daily.includes(t.id) ? "on" : ""}" data-daily="${t.id}">${t.name}</button>`).join("")}</div>
-        </div>
         <div class="settings-row"><span>نسخة من تقدّمي</span>
           <span style="display:flex;gap:8px">
             <button class="btn" id="exp" type="button">تصدير</button>
@@ -1081,21 +1034,8 @@
       </section>
       <input type="file" id="impFile" accept="application/json" class="hidden">`;
 
-    view.querySelector("#sGoal").onchange = (e) => { S.set.goal = Number(e.target.value); save(); };
-    view.querySelector("#sExam").onchange = (e) => { if (e.target.value) { S.set.exam = e.target.value; save(); } };
     view.querySelector("#sShuf").onchange = (e) => { S.set.shuffle = e.target.checked; save(); };
     view.querySelector("#sTheme").onchange = (e) => { S.set.theme = e.target.value; save(); applyTheme(); };
-    view.querySelectorAll("[data-daily]").forEach((b) => {
-      b.onclick = () => {
-        const id = b.dataset.daily;
-        const set = new Set(S.set.daily);
-        set.has(id) ? set.delete(id) : set.add(id);
-        if (!set.size) return;
-        S.set.daily = [...set];
-        save();
-        b.classList.toggle("on", set.has(id));
-      };
-    });
     view.querySelector("#exp").onclick = () => {
       const blob = new Blob([JSON.stringify(S)], { type: "application/json" });
       const a = document.createElement("a");
@@ -1110,7 +1050,7 @@
       try {
         const data = JSON.parse(await file.files[0].text());
         if (!data || typeof data.p !== "object") throw new Error("bad file");
-        S = { ...defaults(), ...data, set: { ...defaults().set, ...(data.set || {}) } };
+        S = { ...defaults(), ...data, pos: { ...(data.pos || {}) }, runs: { ...(data.runs || {}) }, set: { ...defaults().set, ...(data.set || {}) } };
         save();
         applyTheme();
         toast("انستورد التقدّم");
@@ -1122,9 +1062,7 @@
     view.querySelector("#reset").onclick = () => {
       if (!confirm("مسح كل التقدّم والمحفوظات؟")) return;
       S = defaults();
-      session = null;
       save();
-      saveSession();
       applyTheme();
       render();
     };
